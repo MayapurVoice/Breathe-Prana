@@ -497,4 +497,224 @@ private fun SettingsContent(vm: BreathViewModel, onPickAudio: () -> Unit) {
             Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = SaffronDeep)
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = if (vm.selectedNature
+                text = if (vm.selectedNature == NaturePreset.CUSTOM) "Selected: ${vm.customAudioName}" else "Upload Custom MP3 / WAV",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Column {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Background Audio Volume", color = TextMutedBrown, fontSize = 14.sp)
+                Text("${(vm.natureVolume * 100).toInt()}%", color = SaffronDeep, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+            Slider(
+                value = vm.natureVolume,
+                onValueChange = { vm.updateNatureVolume(it) },
+                colors = SliderDefaults.colors(
+                    thumbColor = SaffronAccent,
+                    activeTrackColor = SaffronAccent
+                )
+            )
+        }
+
+        HorizontalDivider(color = SaffronDeep.copy(alpha = 0.18f))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Phase Transition Bell Cues", fontSize = 16.sp, color = TextBrown)
+            Switch(
+                checked = vm.cuesEnabled,
+                onCheckedChange = {
+                    vm.cuesEnabled = it
+                    vm.saveSettings()
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = SaffronAccent
+                )
+            )
+        }
+
+        if (vm.cuesEnabled) {
+            Column {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Cue Chime Volume", color = TextMutedBrown, fontSize = 14.sp)
+                    Text("${(vm.cueVolume * 100).toInt()}%", color = SaffronDeep, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+                Slider(
+                    value = vm.cueVolume,
+                    onValueChange = {
+                        vm.cueVolume = it
+                        vm.saveSettings()
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = SaffronAccent,
+                        activeTrackColor = SaffronAccent
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "No Ads. No Account.",
+                color = TextMutedBrown,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Courtesy - Mayapur Voice",
+                    color = Color(0xFF9C6615),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimingSliderWithInput(
+    label: String,
+    value: Int,
+    range: IntRange,
+    enabled: Boolean,
+    onChange: (Int) -> Unit
+) {
+    val labelColor = if (enabled) TextBrown else TextMutedBrown.copy(alpha = 0.45f)
+    val boxTextColor = if (enabled) SaffronDeep else TextMutedBrown.copy(alpha = 0.45f)
+    val boxBorderColor = if (enabled) SaffronDeep.copy(alpha = 0.55f) else Color.Gray.copy(alpha = 0.30f)
+    val boxBgColor = if (enabled) CreamOrb else CreamOrb.copy(alpha = 0.45f)
+    val focusManager = LocalFocusManager.current
+
+    var textValue by remember(value) { mutableStateOf(value.toString()) }
+
+    fun commitText() {
+        val parsed = textValue.toIntOrNull()
+        if (parsed != null) {
+            val clamped = parsed.coerceIn(range.first, range.last)
+            textValue = clamped.toString()
+            onChange(clamped)
+        } else {
+            textValue = value.toString()
+        }
+    }
+
+    Column {
+        Text(
+            text = label,
+            color = labelColor,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Slider(
+                value = value.toFloat(),
+                onValueChange = {
+                    val v = it.toInt()
+                    textValue = v.toString()
+                    onChange(v)
+                },
+                valueRange = range.first.toFloat()..range.last.toFloat(),
+                enabled = enabled,
+                colors = SliderDefaults.colors(
+                    thumbColor = SaffronAccent,
+                    activeTrackColor = SaffronAccent,
+                    disabledThumbColor = Color.Gray.copy(alpha = 0.45f),
+                    disabledActiveTrackColor = Color.Gray.copy(alpha = 0.30f),
+                    disabledInactiveTrackColor = Color.Gray.copy(alpha = 0.18f)
+                ),
+                modifier = Modifier.weight(1f)
+            )
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = boxBgColor,
+                border = BorderStroke(1.2.dp, boxBorderColor),
+                modifier = Modifier
+                    .width(52.dp)
+                    .height(40.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    BasicTextField(
+                        value = textValue,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(2)
+                            textValue = digits
+                            val parsed = digits.toIntOrNull()
+                            if (parsed != null && parsed in range) {
+                                onChange(parsed)
+                            }
+                        },
+                        enabled = enabled,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = boxTextColor,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        ),
+                        cursorBrush = SolidColor(SaffronAccent),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                commitText()
+                                focusManager.clearFocus()
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focusState ->
+                                if (!focusState.isFocused) {
+                                    commitText()
+                                }
+                            }
+                    )
+                }
+            }
+
+            Text(
+                text = "s",
+                color = labelColor,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+private fun queryFileName(context: android.content.Context, uri: Uri): String? {
+    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (cursor.moveToFirst() && nameIdx >= 0) return cursor.getString(nameIdx)
+    }
+    return uri.lastPathSegment
+}

@@ -43,7 +43,6 @@ class BreathViewModel(application: Application) : AndroidViewModel(application) 
     var selectedNature by mutableStateOf(
         NaturePreset.entries.getOrElse(prefs.getInt("nature_idx", 1)) { NaturePreset.OCEAN }
     )
-    // Default 30% volume for both background sounds and cue chimes
     var natureVolume by mutableFloatStateOf(prefs.getFloat("nature_vol_v31", 0.30f))
     var cuesEnabled by mutableStateOf(prefs.getBoolean("cues_enabled", true))
     var cueVolume by mutableFloatStateOf(prefs.getFloat("cue_vol_v31", 0.30f))
@@ -107,9 +106,7 @@ class BreathViewModel(application: Application) : AndroidViewModel(application) 
         } else if (isRunning || previewInSettings) {
             if (!isRunning && previewInSettings) {
                 isPreviewingAudio = true
-                ambientAudio.setBreathEnvelope(1.0f, sessionActive = false)
             }
-            // Start cleanly with the single newly selected preset at current volume
             ambientAudio.start(selectedNature, customAudioUri, natureVolume)
         }
     }
@@ -128,7 +125,6 @@ class BreathViewModel(application: Application) : AndroidViewModel(application) 
         if (isRunning || previewInSettings) {
             if (!isRunning && previewInSettings) {
                 isPreviewingAudio = true
-                ambientAudio.setBreathEnvelope(1.0f, sessionActive = false)
             }
             ambientAudio.start(selectedNature, customAudioUri, natureVolume)
         }
@@ -149,8 +145,10 @@ class BreathViewModel(application: Application) : AndroidViewModel(application) 
         isPreviewingAudio = false
         isRunning = true
         completedCycles = 0
-        ambientAudio.setBreathEnvelope(0f, sessionActive = true)
         ambientAudio.start(selectedNature, customAudioUri, natureVolume)
+        if (cuesEnabled) {
+            cuePlayer.start(cueVolume)
+        }
 
         timerJob = viewModelScope.launch {
             while (isRunning) {
@@ -168,23 +166,28 @@ class BreathViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun runPhase(phase: BreathPhase, durationSec: Int) {
         currentPhase = phase
-        if (cuesEnabled) {
-            cuePlayer.playChime(phase.cueFreq, cueVolume)
-        }
         val totalSteps = durationSec * 20
         for (step in 0..totalSteps) {
             if (!isRunning) return
             val progress = step.toFloat() / totalSteps.toFloat()
             phaseProgress = progress
-            secondsLeftInPhase = durationSec - (step / 20)
 
-            val envelope = when (phase) {
-                BreathPhase.INHALE -> progress
-                BreathPhase.HOLD -> 1.0f
-                BreathPhase.EXHALE -> 1.0f - progress
-                BreathPhase.READY -> 0f
+            // Inhale counts up (1, 2, 3, 4...); Hold and Exhale count down (4, 3, 2, 1)
+            secondsLeftInPhase = when (phase) {
+                BreathPhase.INHALE -> ((step / 20) + 1).coerceAtMost(durationSec)
+                BreathPhase.HOLD, BreathPhase.EXHALE -> (durationSec - (step / 20)).coerceAtLeast(1)
+                BreathPhase.READY -> 0
             }
-            ambientAudio.setBreathEnvelope(envelope, sessionActive = true)
+
+            if (cuesEnabled) {
+                val envelope = when (phase) {
+                    BreathPhase.INHALE -> progress
+                    BreathPhase.HOLD -> 1.0f
+                    BreathPhase.EXHALE -> 1.0f - progress
+                    BreathPhase.READY -> 0f
+                }
+                cuePlayer.setEnvelope(envelope)
+            }
 
             delay(50L)
         }
@@ -195,6 +198,7 @@ class BreathViewModel(application: Application) : AndroidViewModel(application) 
         isPreviewingAudio = false
         timerJob?.cancel()
         ambientAudio.stop()
+        cuePlayer.stop()
         currentPhase = BreathPhase.READY
         phaseProgress = 0f
         secondsLeftInPhase = 0

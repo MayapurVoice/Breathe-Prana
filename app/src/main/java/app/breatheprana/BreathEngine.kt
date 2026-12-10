@@ -1,194 +1,125 @@
 package app.breatheprana
 
-import android.app.Application
-import android.content.Context
-import android.net.Uri
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-enum class BreathPhase(val label: String, val cueFreq: Double) {
-    READY("Ready", 0.0),
-    INHALE("Inhale", 528.0),
-    HOLD("Hold", 432.0),
-    EXHALE("Exhale", 396.0)
+enum class BreathPhase(val label: String) {
+    READY("Ready"),
+    INHALE("Inhale"),
+    HOLD_IN("Hold"),
+    EXHALE("Exhale"),
+    HOLD_OUT("Hold")
 }
 
-enum class PatternPreset(val label: String, val inhale: Int, val hold: Int, val exhale: Int) {
-    P404("4-0-4", 4, 0, 4),
-    P448("4-4-8", 4, 4, 8),
-    P408("4-0-8", 4, 0, 8),
-    CUSTOM("Custom", 4, 4, 6)
-}
+data class BreathPattern(
+    val name: String,
+    val inhaleSec: Int,
+    val holdInSec: Int,
+    val exhaleSec: Int,
+    val holdOutSec: Int = 0
+)
 
-class BreathViewModel(application: Application) : AndroidViewModel(application) {
-    private val prefs = application.getSharedPreferences("breatheprana_prefs", Context.MODE_PRIVATE)
-    private val ambientAudio = AmbientAudioEngine(application)
-    private val cuePlayer = CueChimePlayer()
+data class BreathUiState(
+    val isRunning: Boolean = false,
+    val phase: BreathPhase = BreathPhase.READY,
+    val phaseProgress: Float = 0f,
+    val secondsRemaining: Int = 0,
+    val cycleCount: Int = 0,
+    val breathEnvelope: Float = 0f
+)
 
-    var selectedPreset by mutableStateOf(
-        PatternPreset.entries.getOrElse(prefs.getInt("preset_idx", 0)) { PatternPreset.P404 }
-    )
-    var inhaleSec by mutableIntStateOf(prefs.getInt("inhale", 4).coerceIn(1, 18))
-    var holdSec by mutableIntStateOf(prefs.getInt("hold", 0).coerceIn(0, 18))
-    var exhaleSec by mutableIntStateOf(prefs.getInt("exhale", 4).coerceIn(1, 18))
-
-    var selectedNature by mutableStateOf(
-        NaturePreset.entries.getOrElse(prefs.getInt("nature_idx", 1)) { NaturePreset.OCEAN }
-    )
-    // Default 30% volume for both background sounds and cue chimes
-    var natureVolume by mutableFloatStateOf(prefs.getFloat("nature_vol_v31", 0.30f))
-    var cuesEnabled by mutableStateOf(prefs.getBoolean("cues_enabled", true))
-    var cueVolume by mutableFloatStateOf(prefs.getFloat("cue_vol_v31", 0.30f))
-
-    var customAudioUri by mutableStateOf<Uri?>(
-        prefs.getString("custom_uri", null)?.let { Uri.parse(it) }
-    )
-    var customAudioName by mutableStateOf(prefs.getString("custom_name", "No file selected") ?: "No file selected")
-
-    var isRunning by mutableStateOf(false)
-    var isPreviewingAudio by mutableStateOf(false)
-    var currentPhase by mutableStateOf(BreathPhase.READY)
-    var secondsLeftInPhase by mutableIntStateOf(0)
-    var phaseProgress by mutableFloatStateOf(0f)
-    var completedCycles by mutableIntStateOf(0)
+class BreathEngine(
+    private val scope: CoroutineScope,
+    private val onPhaseTransition: (BreathPhase) -> Unit,
+    private val onEnvelopeChanged: (Float) -> Unit
+) {
+    private val _uiState = MutableStateFlow(BreathUiState())
+    val uiState: StateFlow<BreathUiState> = _uiState.asStateFlow()
 
     private var timerJob: Job? = null
 
-    val patternCode: String
-        get() = "$inhaleSec-$holdSec-$exhaleSec"
-
-    fun saveSettings() {
-        prefs.edit()
-            .putInt("preset_idx", selectedPreset.ordinal)
-            .putInt("inhale", inhaleSec)
-            .putInt("hold", holdSec)
-            .putInt("exhale", exhaleSec)
-            .putInt("nature_idx", selectedNature.ordinal)
-            .putFloat("nature_vol_v31", natureVolume)
-            .putBoolean("cues_enabled", cuesEnabled)
-            .putFloat("cue_vol_v31", cueVolume)
-            .putString("custom_uri", customAudioUri?.toString())
-            .putString("custom_name", customAudioName)
-            .apply()
-    }
-
-    fun selectPreset(preset: PatternPreset) {
-        selectedPreset = preset
-        if (preset != PatternPreset.CUSTOM) {
-            inhaleSec = preset.inhale
-            holdSec = preset.hold
-            exhaleSec = preset.exhale
-        }
-        saveSettings()
-    }
-
-    fun updateCustomTimings(inhale: Int, hold: Int, exhale: Int) {
-        if (selectedPreset != PatternPreset.CUSTOM) return
-        inhaleSec = inhale.coerceIn(1, 18)
-        holdSec = hold.coerceIn(0, 18)
-        exhaleSec = exhale.coerceIn(1, 18)
-        saveSettings()
-    }
-
-    fun updateNaturePreset(preset: NaturePreset, previewInSettings: Boolean = false) {
-        selectedNature = preset
-        saveSettings()
-        if (preset == NaturePreset.NONE) {
-            isPreviewingAudio = false
-            ambientAudio.stop()
-        } else if (isRunning || previewInSettings) {
-            if (!isRunning && previewInSettings) {
-                isPreviewingAudio = true
-            }
-            // Start cleanly with the single newly selected preset at current volume
-            ambientAudio.start(selectedNature, customAudioUri, natureVolume)
-        }
-    }
-
-    fun updateNatureVolume(vol: Float) {
-        natureVolume = vol
-        ambientAudio.setVolume(vol)
-        saveSettings()
-    }
-
-    fun updateCustomAudio(uri: Uri, displayName: String, previewInSettings: Boolean = false) {
-        customAudioUri = uri
-        customAudioName = displayName
-        selectedNature = NaturePreset.CUSTOM
-        saveSettings()
-        if (isRunning || previewInSettings) {
-            if (!isRunning && previewInSettings) {
-                isPreviewingAudio = true
-            }
-            ambientAudio.start(selectedNature, customAudioUri, natureVolume)
-        }
-    }
-
-    fun stopPreviewIfNotRunning() {
-        if (!isRunning && isPreviewingAudio) {
-            isPreviewingAudio = false
-            ambientAudio.stop()
-        }
-    }
-
-    fun toggleSession() {
-        if (isRunning) stopSession() else startSession()
-    }
-
-    private fun startSession() {
-        isPreviewingAudio = false
-        isRunning = true
-        completedCycles = 0
-        ambientAudio.start(selectedNature, customAudioUri, natureVolume)
-
-        timerJob = viewModelScope.launch {
-            while (isRunning) {
-                runPhase(BreathPhase.INHALE, inhaleSec)
-                if (!isRunning) break
-                if (holdSec > 0) {
-                    runPhase(BreathPhase.HOLD, holdSec)
-                    if (!isRunning) break
+    fun start(pattern: BreathPattern) {
+        stop()
+        timerJob = scope.launch {
+            var cycles = 0
+            while (isActive) {
+                // 1. INHALE: Volume rises 0 -> 1
+                if (pattern.inhaleSec > 0) {
+                    runPhase(BreathPhase.INHALE, pattern.inhaleSec, cycles) { progress ->
+                        progress.coerceIn(0f, 1f)
+                    }
                 }
-                runPhase(BreathPhase.EXHALE, exhaleSec)
-                if (isRunning) completedCycles++
+                // 2. HOLD IN: Volume stays constant at 1
+                if (pattern.holdInSec > 0) {
+                    runPhase(BreathPhase.HOLD_IN, pattern.holdInSec, cycles) {
+                        1f
+                    }
+                }
+                // 3. EXHALE: Volume reduces 1 -> 0 at same pace
+                if (pattern.exhaleSec > 0) {
+                    runPhase(BreathPhase.EXHALE, pattern.exhaleSec, cycles) { progress ->
+                        (1f - progress).coerceIn(0f, 1f)
+                    }
+                }
+                // 4. HOLD OUT (if configured): Gentle silence before next cycle
+                if (pattern.holdOutSec > 0) {
+                    runPhase(BreathPhase.HOLD_OUT, pattern.holdOutSec, cycles) {
+                        0f
+                    }
+                }
+                cycles++
             }
         }
     }
 
-    private suspend fun runPhase(phase: BreathPhase, durationSec: Int) {
-        currentPhase = phase
-        if (cuesEnabled) {
-            cuePlayer.playChime(phase.cueFreq, cueVolume)
-        }
-        val totalSteps = durationSec * 20
-        for (step in 0..totalSteps) {
-            if (!isRunning) return
-            phaseProgress = step.toFloat() / totalSteps.toFloat()
-            secondsLeftInPhase = durationSec - (step / 20)
-            delay(50L)
+    private suspend fun runPhase(
+        phase: BreathPhase,
+        durationSec: Int,
+        cycles: Int,
+        envelopeCurve: (Float) -> Float
+    ) {
+        onPhaseTransition(phase)
+        val totalMs = durationSec * 1000L
+        val tickMs = 30L
+        var elapsedMs = 0L
+
+        while (elapsedMs <= totalMs) {
+            val progress = (elapsedMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+            val envelope = envelopeCurve(progress)
+            val remainingSec = ((totalMs - elapsedMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+
+            onEnvelopeChanged(envelope)
+            _uiState.value = BreathUiState(
+                isRunning = true,
+                phase = phase,
+                phaseProgress = progress,
+                secondsRemaining = remainingSec,
+                cycleCount = cycles,
+                breathEnvelope = envelope
+            )
+
+            delay(tickMs)
+            elapsedMs += tickMs
         }
     }
 
-    fun stopSession() {
-        isRunning = false
-        isPreviewingAudio = false
+    fun stop() {
         timerJob?.cancel()
-        ambientAudio.stop()
-        currentPhase = BreathPhase.READY
-        phaseProgress = 0f
-        secondsLeftInPhase = 0
-    }
-
-    override fun onCleared() {
-        stopSession()
-        super.onCleared()
+        timerJob = null
+        onEnvelopeChanged(0f)
+        _uiState.value = BreathUiState(
+            isRunning = false,
+            phase = BreathPhase.READY,
+            phaseProgress = 0f,
+            secondsRemaining = 0,
+            cycleCount = 0,
+            breathEnvelope = 0f
+        )
     }
 }

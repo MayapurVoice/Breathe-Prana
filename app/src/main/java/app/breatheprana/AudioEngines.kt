@@ -8,6 +8,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import kotlin.concurrent.thread
 import kotlin.math.PI
+import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -25,13 +26,35 @@ class AmbientAudioEngine(private val context: Context) {
     private var activeTrack: AudioTrack? = null
     @Volatile private var playbackToken: Long = 0L
     @Volatile private var currentVolume = 0.30f
+    @Volatile private var breathEnvelope = 1.0f
+    @Volatile private var isSessionActive = false
     private var mediaPlayer: MediaPlayer? = null
+
+    private fun effectiveVolume(): Float {
+        return if (isSessionActive) {
+            (currentVolume * breathEnvelope).coerceIn(0f, 1f)
+        } else {
+            currentVolume.coerceIn(0f, 1f)
+        }
+    }
 
     fun setVolume(volume: Float) {
         currentVolume = volume.coerceIn(0f, 1f)
+        val eff = effectiveVolume()
         synchronized(lock) {
             try {
-                mediaPlayer?.setVolume(currentVolume, currentVolume)
+                mediaPlayer?.setVolume(eff, eff)
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun setBreathEnvelope(envelope: Float, sessionActive: Boolean) {
+        breathEnvelope = envelope.coerceIn(0f, 1f)
+        isSessionActive = sessionActive
+        val eff = effectiveVolume()
+        synchronized(lock) {
+            try {
+                mediaPlayer?.setVolume(eff, eff)
             } catch (_: Exception) {}
         }
     }
@@ -39,13 +62,18 @@ class AmbientAudioEngine(private val context: Context) {
     fun start(preset: NaturePreset, customUri: Uri?, volume: Float) {
         val myToken: Long
         synchronized(lock) {
+            val keepSessionActive = isSessionActive
+            val keepEnvelope = breathEnvelope
             stopInternal()
+            isSessionActive = keepSessionActive
+            breathEnvelope = keepEnvelope
             myToken = ++playbackToken
             currentVolume = volume.coerceIn(0f, 1f)
             if (preset == NaturePreset.NONE) return
 
             if (preset == NaturePreset.CUSTOM && customUri != null) {
                 try {
+                    val eff = effectiveVolume()
                     mediaPlayer = MediaPlayer().apply {
                         setAudioAttributes(
                             AudioAttributes.Builder()
@@ -55,7 +83,7 @@ class AmbientAudioEngine(private val context: Context) {
                         )
                         setDataSource(context, customUri)
                         isLooping = true
-                        setVolume(currentVolume, currentVolume)
+                        setVolume(eff, eff)
                         prepare()
                         start()
                     }
@@ -121,9 +149,13 @@ class AmbientAudioEngine(private val context: Context) {
         var phase = 0.0
         var waveTimer = 0.0
         var streamTimer = 0.0
+        var smoothedVolume = effectiveVolume().toDouble()
 
         while (token == playbackToken) {
+            val targetVol = effectiveVolume().toDouble()
             for (i in buffer.indices) {
+                smoothedVolume += (targetVol - smoothedVolume) * 0.004
+
                 val sample = when (preset) {
                     NaturePreset.RIVER -> {
                         streamTimer += 1.0 / sampleRate
@@ -152,7 +184,7 @@ class AmbientAudioEngine(private val context: Context) {
                     }
                     else -> 0.0
                 }
-                val scaled = (sample * currentVolume * Short.MAX_VALUE)
+                val scaled = (sample * smoothedVolume * Short.MAX_VALUE)
                     .toInt()
                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 buffer[i] = scaled.toShort()
@@ -187,6 +219,8 @@ class AmbientAudioEngine(private val context: Context) {
 
     private fun stopInternal() {
         playbackToken++
+        isSessionActive = false
+        breathEnvelope = 1.0f
         try {
             activeTrack?.pause()
             activeTrack?.flush()
@@ -202,135 +236,52 @@ class AmbientAudioEngine(private val context: Context) {
 }
 
 class CueChimePlayer {
-    private val lock = Any()
-    private var cueThread: Thread? = null
-    private var activeTrack: AudioTrack? = null
-    @Volatile private var playbackToken: Long = 0L
-    @Volatile private var baseVolume: Float = 0.30f
-    @Volatile private var envelope: Float = 0f
+    // Single distinct, resonant temple-bell strike for every phase transition
+    fun playBell(volume: Float) {
+        if (volume <= 0.01f) return
+        thread(start = true, isDaemon = true) {
+            val sampleRate = 22050
+            val durationSec = 1.25
+            val numSamples = (sampleRate * durationSec).toInt()
+            val samples = ShortArray(numSamples)
 
-    fun start(volume: Float) {
-        val myToken: Long
-        synchronized(lock) {
-            stopInternal()
-            myToken = ++playbackToken
-            baseVolume = volume.coerceIn(0f, 1f)
-            envelope = 0f
-            if (baseVolume <= 0.01f) return
-
-            cueThread = thread(start = true, isDaemon = true) {
-                runContinuousBell(myToken)
-            }
-        }
-    }
-
-    fun setEnvelope(env: Float) {
-        envelope = env.coerceIn(0f, 1f)
-    }
-
-    fun setVolume(volume: Float) {
-        baseVolume = volume.coerceIn(0f, 1f)
-    }
-
-    private fun runContinuousBell(token: Long) {
-        val sampleRate = 22050
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        val track = try {
-            AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(minBuf * 2)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-        } catch (_: Exception) {
-            return
-        }
-
-        synchronized(lock) {
-            if (token != playbackToken) {
-                try {
-                    track.release()
-                } catch (_: Exception) {}
-                return
-            }
-            activeTrack = track
-        }
-
-        try {
-            track.play()
-        } catch (_: Exception) {
-            return
-        }
-
-        val buffer = ShortArray(512)
-        var phase = 0.0
-        var smoothedVol = 0.0
-
-        while (token == playbackToken) {
-            val targetVol = (baseVolume * envelope).toDouble()
-            for (i in buffer.indices) {
-                smoothedVol += (targetVol - smoothedVol) * 0.004
-                phase += 1.0 / sampleRate
-                // Warm harmonic singing-bowl / bell tone (432 Hz fundamental + gentle overtones)
-                val tone = sin(2.0 * PI * 432.0 * phase) * 0.72 +
-                    sin(2.0 * PI * 864.0 * phase) * 0.20 +
-                    sin(2.0 * PI * 1296.0 * phase) * 0.08
-                val scaled = (tone * smoothedVol * 0.38 * Short.MAX_VALUE)
-                    .toInt()
+            val fundamental = 528.0
+            for (i in 0 until numSamples) {
+                val t = i.toDouble() / sampleRate
+                val attack = (t / 0.008).coerceAtMost(1.0)
+                // Bell overtones with natural metallic shimmer and gentle decay
+                val body = sin(2.0 * PI * fundamental * t) * exp(-2.8 * t) * 0.65
+                val overtone1 = sin(2.0 * PI * (fundamental * 2.0) * t) * exp(-4.2 * t) * 0.22
+                val overtone2 = sin(2.0 * PI * (fundamental * 2.756) * t) * exp(-6.5 * t) * 0.13
+                val value = (body + overtone1 + overtone2) * attack * volume * 0.55 * Short.MAX_VALUE
+                samples[i] = value.toInt()
                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                buffer[i] = scaled.toShort()
+                    .toShort()
             }
-            if (token != playbackToken) break
+
             try {
-                track.write(buffer, 0, buffer.size)
-            } catch (_: Exception) {
-                break
-            }
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(samples.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(samples, 0, samples.size)
+                track.play()
+                Thread.sleep(1300)
+                track.release()
+            } catch (_: Exception) {}
         }
-
-        try {
-            track.pause()
-            track.flush()
-            track.stop()
-            track.release()
-        } catch (_: Exception) {}
-
-        synchronized(lock) {
-            if (activeTrack === track) {
-                activeTrack = null
-            }
-        }
-    }
-
-    fun stop() {
-        synchronized(lock) {
-            stopInternal()
-        }
-    }
-
-    private fun stopInternal() {
-        playbackToken++
-        envelope = 0f
-        try {
-            activeTrack?.pause()
-            activeTrack?.flush()
-            activeTrack?.stop()
-        } catch (_: Exception) {}
-        cueThread = null
     }
 }

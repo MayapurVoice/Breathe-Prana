@@ -10,6 +10,7 @@ import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
+import kotlin.math.tanh
 import kotlin.random.Random
 
 enum class NaturePreset(val label: String) {
@@ -147,8 +148,6 @@ class AmbientAudioEngine(private val context: Context) {
         var lp2 = 0.0
         var lp3 = 0.0
         var phase = 0.0
-        var waveTimer = 0.0
-        var streamTimer = 0.0
         var smoothedVolume = effectiveVolume().toDouble()
 
         while (token == playbackToken) {
@@ -156,35 +155,34 @@ class AmbientAudioEngine(private val context: Context) {
             for (i in buffer.indices) {
                 smoothedVolume += (targetVol - smoothedVolume) * 0.004
 
-                val sample = when (preset) {
+                // Flat, constant-level textures so the breath envelope drives all rising/fading
+                val rawSample = when (preset) {
                     NaturePreset.RIVER -> {
-                        streamTimer += 1.0 / sampleRate
-                        val eddy1 = 0.72 + 0.28 * sin(2.0 * PI * 0.37 * streamTimer)
-                        val eddy2 = 0.85 + 0.15 * sin(2.0 * PI * 1.15 * streamTimer + 1.2)
                         val white = Random.nextDouble(-1.0, 1.0)
                         lp1 += 0.085 * (white - lp1)
                         lp2 += 0.045 * (lp1 - lp2)
                         lp3 += 0.18 * ((lp1 - lp2) - lp3)
-                        (lp2 * 0.65 + lp3 * 0.45) * eddy1 * eddy2 * 0.55
+                        (lp2 * 0.65 + lp3 * 0.45) * 2.4
                     }
                     NaturePreset.OCEAN -> {
-                        waveTimer += 1.0 / sampleRate
-                        val swell = 0.28 + 0.72 * (0.5 * (1.0 + sin(2.0 * PI * 0.11 * waveTimer)))
                         val white = Random.nextDouble(-1.0, 1.0)
                         lp1 += 0.06 * (white - lp1)
                         lp2 += 0.04 * (lp1 - lp2)
-                        lp2 * swell * 0.65
+                        lp2 * 3.2
                     }
                     NaturePreset.WARM -> {
                         phase += 1.0 / sampleRate
                         val f1 = sin(2.0 * PI * 136.1 * phase)
                         val f2 = sin(2.0 * PI * 204.15 * phase) * 0.35
                         val f3 = sin(2.0 * PI * 272.2 * phase) * 0.18
-                        (f1 + f2 + f3) * 0.14
+                        (f1 + f2 + f3) * 0.45
                     }
                     else -> 0.0
                 }
-                val scaled = (sample * smoothedVolume * Short.MAX_VALUE)
+
+                // Soft limiter prevents digital clipping while delivering strong, clean volume
+                val limited = tanh(rawSample) * 0.88
+                val scaled = (limited * smoothedVolume * Short.MAX_VALUE)
                     .toInt()
                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 buffer[i] = scaled.toShort()
@@ -253,7 +251,7 @@ class CueChimePlayer {
                 val body = sin(2.0 * PI * fundamental * t) * exp(-2.8 * t) * 0.65
                 val overtone1 = sin(2.0 * PI * (fundamental * 2.0) * t) * exp(-4.2 * t) * 0.22
                 val overtone2 = sin(2.0 * PI * (fundamental * 2.756) * t) * exp(-6.5 * t) * 0.13
-                val value = (body + overtone1 + overtone2) * attack * volume * 0.55 * Short.MAX_VALUE
+                val value = (body + overtone1 + overtone2) * attack * volume * 0.78 * Short.MAX_VALUE
                 samples[i] = value.toInt()
                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                     .toShort()

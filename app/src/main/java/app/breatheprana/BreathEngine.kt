@@ -46,7 +46,7 @@ class BreathViewModel(application: Application) : AndroidViewModel(application) 
     var natureVolume by mutableFloatStateOf(prefs.getFloat("nature_vol_v31", 0.30f))
     var cuesEnabled by mutableStateOf(prefs.getBoolean("cues_enabled", true))
     var cueVolume by mutableFloatStateOf(prefs.getFloat("cue_vol_v31", 0.30f))
-
+    var backgroundPlayEnabled by mutableStateOf(prefs.getBoolean("bg_play_enabled", false))
     var customAudioUri by mutableStateOf<Uri?>(
         prefs.getString("custom_uri", null)?.let { Uri.parse(it) }
     )
@@ -74,6 +74,7 @@ class BreathViewModel(application: Application) : AndroidViewModel(application) 
             .putFloat("nature_vol_v31", natureVolume)
             .putBoolean("cues_enabled", cuesEnabled)
             .putFloat("cue_vol_v31", cueVolume)
+            .putBoolean("bg_play_enabled", backgroundPlayEnabled)
             .putString("custom_uri", customAudioUri?.toString())
             .putString("custom_name", customAudioName)
             .apply()

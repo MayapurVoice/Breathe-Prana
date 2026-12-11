@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -48,6 +49,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 private val SkyTop = Color(0xFFFFF4DC)
@@ -87,6 +90,19 @@ class MainActivity : ComponentActivity() {
 fun BreathePranaApp(vm: BreathViewModel = viewModel()) {
     var showSettings by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && !vm.backgroundPlayEnabled) {
+                vm.stopSession()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     fun openSettingsAndStopSession() {
         vm.stopSession()
@@ -380,7 +396,7 @@ private fun SettingsContent(vm: BreathViewModel, onPickAudio: () -> Unit) {
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 6.dp)
-            .padding(bottom = 16.dp),
+            .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
@@ -559,7 +575,35 @@ private fun SettingsContent(vm: BreathViewModel, onPickAudio: () -> Unit) {
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        HorizontalDivider(color = SaffronDeep.copy(alpha = 0.18f))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Play in Background", fontSize = 16.sp, color = TextBrown)
+                Text(
+                    text = "Keep audio running when switching apps or locking screen",
+                    fontSize = 12.sp,
+                    color = TextMutedBrown
+                )
+            }
+            Switch(
+                checked = vm.backgroundPlayEnabled,
+                onCheckedChange = {
+                    vm.backgroundPlayEnabled = it
+                    vm.saveSettings()
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = SaffronAccent
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
 
         Column(
             modifier = Modifier
@@ -573,6 +617,7 @@ private fun SettingsContent(vm: BreathViewModel, onPickAudio: () -> Unit) {
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center
             )
+            Spacer(modifier = Modifier.height(8.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
